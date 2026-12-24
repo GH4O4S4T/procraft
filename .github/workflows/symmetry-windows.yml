@@ -1,0 +1,112 @@
+name: Symmetry ColorDrop Windows preview
+on:
+  push:
+    branches: [build-symmetry-colordrop-win]
+    paths: [.github/workflows/symmetry-windows.yml]
+permissions:
+  contents: read
+env:
+  VERSION_NAME: Symmetry-ColorDrop-v1.0.0-Windows-x64
+jobs:
+  windows:
+    if: github.repository == 'GH4O4S4T/procraft'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 83d97ccfa05711e99f22ca467bb72b5de76eea00
+          persist-credentials: false
+      - name: Compile the reviewed source
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          if ($LASTEXITCODE) { throw 'Rust install failed' }
+          cargo +1.99.0 build --release --locked -p procraft-desktop --target x86_64-pc-windows-msvc
+      - name: Assemble the standalone preview with Microsoft runtimes and licences
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = $env:VERSION_NAME
+          New-Item -ItemType Directory -Path "$pkg/App","$pkg/Licenses" | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/procraft.exe "$pkg/App/ProCraft.exe"
+          Copy-Item NOTICE,ATTRIBUTION.md,LICENSE-APACHE,LICENSE-MIT "$pkg/App"
+          Copy-Item android/app/src/main/assets/licenses.txt,android/app/src/main/assets/fonts/Inter-OFL.txt "$pkg/Licenses"
+          function Expand-VerifiedArchive($url,$dest,$sum) {
+            Invoke-WebRequest -Uri $url -OutFile "$dest.zip" -MaximumRetryCount 3
+            if ((Get-FileHash "$dest.zip").Hash -ne $sum) { throw "Checksum mismatch for $dest" }
+            Expand-Archive "$dest.zip" $dest
+          }
+          Expand-VerifiedArchive 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip' 'dxc' 'ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1'
+          Copy-Item dxc/bin/x64/dxil.dll,dxc/bin/x64/dxcompiler.dll "$pkg/App"
+          foreach ($n in 'LICENSE-LLVM.txt','LICENCE-MIT.txt','LICENSE-MS.txt') { Copy-Item "dxc/$n" "$pkg/App/DXC-$n" }
+          Expand-VerifiedArchive 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3650.58/microsoft.web.webview2.1.0.3650.58.nupkg' 'wv' '911A472128C82AC8BAA0C486C23342CC9DD6E7DC50D754E676726642CA065C60'
+          Copy-Item wv/runtimes/win-x64/native/WebView2Loader.dll "$pkg/App"
+          Copy-Item wv/LICENSE.txt "$pkg/Licenses/WebView2-LICENSE.txt"
+          Copy-Item wv/NOTICE.txt "$pkg/Licenses/WebView2-NOTICE.txt"
+          @'
+          @echo off
+          setlocal DisableDelayedExpansion
+          if not defined LOCALAPPDATA exit /b 1
+          set "APPDATA=%LOCALAPPDATA%\SymmetryColorDrop\v1"
+          if not exist "%APPDATA%\ProCraft\" mkdir "%APPDATA%\ProCraft"
+          if not exist "%APPDATA%\ProCraft\" exit /b 1
+          set "WEBVIEW2_USER_DATA_FOLDER=%APPDATA%\WebView2"
+          start "" /D "%~dp0App" "%~dp0App\ProCraft.exe"
+          '@ | Set-Content -Encoding ascii "$pkg/Start Symmetry ColorDrop.cmd"
+          @'
+          SYMMETRY COLORDROP v1.0.0 - Unofficial Windows x64 preview by GH4O4S4T
+          Extract the entire folder. Always use Start Symmetry ColorDrop.cmd.
+          This launcher uses a separate gallery at %LOCALAPPDATA%\SymmetryColorDrop\v1\ProCraft.
+          Running the inner EXE directly may use your normal gallery. Test on copies.
+          Choose Actions > Canvas > Edit Drawing Guide > Symmetry. Enable Drawing Assist
+          on a paint layer. Draw a closed shape off the centre line. Drop colour into
+          it and hold to adjust the threshold. Undo once to remove all matching fills.
+          Open outlines can leak. Disable assist to fill a single region.
+          Requires Windows x64, a compatible GPU and WebView2 Runtime for web panels.
+          Source https://github.com/GH4O4S4T/procraft/commit/83d97ccfa05711e99f22ca467bb72b5de76eea00
+          See App/NOTICE and Licenses for the ProCraft and third-party credits.
+          '@ | Set-Content -Encoding ascii "$pkg/Read me.txt"
+          Compress-Archive -Path $pkg -DestinationPath "$pkg.zip"
+          Expand-Archive "$pkg.zip" verify
+          $files = Get-ChildItem $pkg -Recurse -File
+          if ($files.Count -ne 17) { throw 'Unexpected package contents' }
+          foreach ($file in $files) {
+            $rel = Resolve-Path -Relative $file.FullName
+            if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash (Join-Path verify $rel)).Hash) { throw $rel }
+          }
+          $hash = (Get-FileHash "$pkg.zip").Hash.ToLowerInvariant()
+          "$hash  $pkg.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Write-Output $hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-preview
+          retention-days: 3
+          path: |
+            Symmetry-ColorDrop-v1.0.0-Windows-x64.zip
+            SHA256SUMS.txt
+  attach:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-preview
+      - name: Attach to the matching draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and (.name | startswith("Symmetry ColorDrop v1.0.0"))) | .id')
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          for file in "$VERSION_NAME.zip" SHA256SUMS.txt; do
+            curl --fail-with-body -sS -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary "@$file" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$draft/assets?name=$file" | jq -e '.state == "uploaded"'
+          done
+
